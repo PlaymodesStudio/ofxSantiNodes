@@ -133,7 +133,64 @@ NOTES
 		deserializeParameter(json, syncToTransport);
 	}
 
+	// Output only changes on a rising Trigger, so after a preset load it holds the
+	// default 0 (or picks made before Input arrived) until something triggers it.
+	void presetHasLoaded() override {
+		pendingLoadPick = true;
+	}
+
+	// Deferred to the first frame after the load: inside a Macro this node is notified
+	// before the parent patch has sent its values through the routers.
+	void update(ofEventArgs &e) override {
+		if (!pendingLoadPick) return;
+		pendingLoadPick = false;
+		if (isTransportMode()) return; // Step already drives the output
+		pickStaleLanes();
+	}
+
 private:
+	bool pendingLoadPick = false;
+
+	// Picks for every lane whose output is not a value from Input. Lanes that already
+	// hold a valid choice are left alone, and the random state is restored so the
+	// triggers that follow give the same sequence they always gave for this Seed.
+	void pickStaleLanes(){
+		const size_t size = trigger->size();
+		if (input->empty() || size == 0) return;
+
+		std::vector<float> currentOutput = output.get();
+		std::vector<size_t> stale;
+		for (size_t i = 0; i < size; ++i){
+			const bool valid = i < currentOutput.size() &&
+				std::find(input->begin(), input->end(), currentOutput[i]) != input->end();
+			if (!valid) stale.push_back(i);
+		}
+		if (stale.empty()) return;
+
+		const auto savedGenEvent = genEvent;
+		const auto savedGenUrn = genUrn;
+		const auto savedUrnSequence = urnSequence;
+		const auto savedUrnIndex = urnIndex;
+		const auto savedLastChosen = lastChosenIndices;
+
+		currentOutput.resize(size, 0.0f);
+		lastChosenIndices.resize(size, -1);
+		size_t done = 0;
+		if (unique){
+			const auto vals = chooseUniqueValues(stale.size());
+			for (; done < vals.size() && done < stale.size(); ++done) currentOutput[stale[done]] = vals[done];
+		}
+		for (; done < stale.size(); ++done) currentOutput[stale[done]] = chooseValue(stale[done]);
+
+		genEvent = savedGenEvent;
+		genUrn = savedGenUrn;
+		urnSequence = savedUrnSequence;
+		urnIndex = savedUrnIndex;
+		lastChosenIndices = savedLastChosen;
+
+		output = currentOutput;
+	}
+
 	// ======================= transport mode =======================
 	bool isTransportMode() const { return syncToTransport.get(); }
 	ofParameter<bool>               syncToTransport;

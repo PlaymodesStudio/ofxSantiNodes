@@ -82,7 +82,38 @@ public:
 		deserializeParameter(json, syncToTransport_Param);
 	}
 
+	// The vector made in setup() uses the default Min/Max/Quant/Seed, and loading a preset
+	// only sets the parameters. Without this the node keeps 0..1 values until the first
+	// Generate, so a patch that relies on it starts with the wrong vector.
+	void presetHasLoaded() override {
+		pendingLoadGenerate = true;
+	}
+
+	// Deferred to the first frame after the load: inside a Macro this node is notified
+	// before the parent patch has sent its values through the routers.
+	void update(ofEventArgs &e) override {
+		if(!pendingLoadGenerate) return;
+		pendingLoadGenerate = false;
+		// A vector already made with the current settings (by hand, or by a trigger
+		// during the load) is kept.
+		if(isTransportMode() || currentSettings() == madeWith) return;
+		// Restore the generator afterwards, so the Generate presses that follow give the
+		// same sequence they always gave for this Seed.
+		const std::mt19937 saved = generator;
+		generateNow();
+		generator = saved;
+	}
+
 private:
+	bool pendingLoadGenerate = false;
+	// The settings the current vector was generated with.
+	std::vector<float> madeWith;
+	std::vector<float> currentSettings() const {
+		return {(float)std::max(1, size_Param.get()), min_Param.get(), max_Param.get(),
+			pow_Param.get(), biPow_Param.get(), (float)quant_Param.get(),
+			(float)seed_Param.get(), legacyPowMode.get() ? 1.0f : 0.0f};
+	}
+
 	// ---------- Transport mode ----------
 	bool isTransportMode() const { return syncToTransport_Param.get(); }
 	ofParameter<bool> syncToTransport_Param;
@@ -222,6 +253,7 @@ private:
 			vec[i] = shapeValue(distribution(generator));
 		}
 
+		madeWith = currentSettings();
 		output = vec;
 		// keep output clamps aligned
 		output.setMin(std::vector<float>(1, vmin));
