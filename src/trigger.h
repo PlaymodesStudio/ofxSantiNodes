@@ -106,8 +106,25 @@ public:
     }
 
     void enqueueOutputValue(vector<float> value) {
-        // you enqueue every new output value twice
-        size_t valueSize = value.size();
+        // A trigger is queued with a zero after it, so the output pulses for one
+        // frame. update() sends one queued value per frame.
+        //
+        // A frame with no trigger used to queue two zeros as well. With a phasor
+        // connected that is two values in and one out on every frame: the queue
+        // grew without limit (tens of MB an hour) and the output ran at half
+        // speed, ever further behind the input.
+        const size_t valueSize = value.size();
+        if(isSilent(value)){
+            // Nothing to send when the output already is, or after the queued
+            // values will be, zeros of this size.
+            const vector<float> &last = outputQueue.empty() ? trigOut.get() : outputQueue.back();
+            if(last.size() == valueSize && isSilent(last)) return;
+            if(outputQueue.size() < maxQueuedValues) outputQueue.push(std::move(value));
+            return;
+        }
+        // Triggers on more than every second frame cannot all be sent. Past
+        // this limit the new ones are dropped, so the delay stays bounded.
+        if(outputQueue.size() >= maxQueuedValues) return;
         outputQueue.push(std::move(value));
         outputQueue.push(vector<float>(valueSize, 0.0f));
     }
@@ -118,6 +135,11 @@ public:
     }
 
 private:
+    static bool isSilent(const vector<float> &values) {
+        for(float v : values) if(v != 0.0f) return false;
+        return true;
+    }
+
     bool passes(int lane) {
         if(syncToTransport_Param) return transportPasses(lane);
         float rnd = static_cast <float> (rand()) / static_cast <float> (RAND_MAX);
@@ -163,6 +185,7 @@ private:
 
     ofEventListeners listeners;
     std::queue<vector<float>> outputQueue;
+    static constexpr size_t maxQueuedValues = 64; // about a second of output at 60 fps
 };
 
 #endif /* TriggerNode_h */
